@@ -62,4 +62,3 @@ Khuyến nghị chỉ giữ quyền chỉnh sửa Sheet cho tài khoản Google 
 - App chưa có quy trình khôi phục mật khẩu. Người quản trị có quyền sửa dữ liệu Apps Script có thể tạo lại tài khoản qua mã nguồn.
 - Việc cấp quyền đăng nhập được kiểm tra trong Apps Script. Quyền truy cập trực tiếp vào Google Sheet do chủ Sheet kiểm soát riêng.
 - Bản production cần chạy thử sau khi deploy trên tài khoản Google của bạn; hiện tại chỉ bản xem thử cục bộ đã được kiểm tra.
-

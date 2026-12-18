@@ -1,0 +1,187 @@
+<script>
+(() => {
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = () => new Date().toLocaleDateString('sv-SE');
+const money = n => new Intl.NumberFormat('vi-VN').format(n||0)+' ₫';
+const state = {token:sessionStorage.getItem('dk_token')||'',user:null,data:null,tab:'attendance',group:'all',date:today(),search:'',modal:'',busy:false,notice:'',signup:false,registrationGroups:[]};
+const icons = {attendance:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 9h18m-13 6 3 3 5-6"/></svg>',members:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 5v1"/></svg>',fund:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18m-5 5h3"/></svg>',settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>'};
+const brandIcon='<svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7c-6 6-7 12-4 17 1 2 2.5 3.5 4 5 1.5-1.5 3-3 4-5 3-5 2-11-4-17Z"/><path d="M13 15c-5-2-9 0-9 5 0 6 6 10 16 10M27 15c5-2 9 0 9 5 0 6-6 10-16 10"/><path d="M5 30c4 4 9 6 15 6s11-2 15-6"/></svg>';
+const roleName = {GIA_TRUONG:'Gia trưởng',LIEN_DOAN_TRUONG:'Liên đoàn trưởng',LIEN_DOAN_PHO:'Liên đoàn phó',THU_KY:'Thư ký',THU_QUY:'Thủ quỹ',TRUONG_DOAN:'Đoàn trưởng',DOAN_PHO:'Đoàn phó',THANH_VIEN:'Đoàn sinh'};
+const demoRules = {
+  GIA_TRUONG:{all:true,funds:true,groups:true,users:true,members:'all'},
+  LIEN_DOAN_TRUONG:{all:true,funds:true,members:'all',attendance:'all'},
+  LIEN_DOAN_PHO:{all:true,funds:true,members:'assigned',attendance:'assigned'},
+  THU_KY:{all:true,members:'all'},THU_QUY:{all:true,funds:true,editFunds:true},
+  TRUONG_DOAN:{members:'own',attendance:'own'},DOAN_PHO:{members:'own',attendance:'own'},THANH_VIEN:{}
+};
+function demoPermissions(user,groups){
+  const r=demoRules[user.role]||{},assigned=String(user.scopeGroupIds||'').split(',');
+  const can=(mode,id)=>mode==='all'||(mode==='own'&&user.groupId===id)||(mode==='assigned'&&assigned.includes(id));
+  return {viewFunds:!!r.funds,editFunds:!!r.editFunds,manageGroups:!!r.groups,manageUsers:!!r.users,
+    attendanceGroupIds:groups.filter(g=>can(r.attendance,g.id)).map(g=>g.id),
+    memberGroupIds:groups.filter(g=>can(r.members,g.id)).map(g=>g.id)};
+}
+function permissions(){return state.data?.permissions||{viewFunds:false,editFunds:false,manageGroups:false,manageUsers:false,attendanceGroupIds:[],memberGroupIds:[]}}
+function canAttend(groupId){return permissions().attendanceGroupIds.includes(groupId)}
+function canEditMember(groupId){return permissions().memberGroupIds.includes(groupId)}
+function call(name,...args){return new Promise((resolve,reject)=>{if(window.google?.script?.run){google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||String(e))))[name](...args)}else mockCall(name,...args).then(resolve,reject)})}
+const demoKey='gdpt_v4';
+function demoData(){
+  const existing=localStorage.getItem(demoKey);if(existing)return JSON.parse(existing);
+  const user=(username,name,role,groupId='',scopeGroupIds='')=>({username,name,role,groupId,scopeGroupIds,password:'demo123456'});
+  const data={family:{name:'',configured:false},groups:[],members:[],attendance:[],transactions:[],registrationRequests:[],users:[user('admin','Gia trưởng','GIA_TRUONG')]};
+  localStorage.setItem(demoKey,JSON.stringify(data));return data;
+}
+async function mockCall(name,...args){
+  const data=demoData(),save=()=>localStorage.setItem(demoKey,JSON.stringify(data));
+  if(name==='listRegistrationGroups'){if(!data.family.configured)throw Error('Gia trưởng cần thiết lập gia đình và các đoàn trước.');return data.groups}
+  if(name==='register'){
+    const item=args[0],username=String(item.username||'').trim().toLowerCase();
+    if(!/^[a-z0-9._-]{3,80}$/.test(username)||!item.name?.trim()||String(item.password||'').length<10||!data.groups.some(g=>g.id===item.groupId))throw Error('Thông tin đăng ký không hợp lệ.');
+    if(data.users.some(u=>u.username===username)||(data.registrationRequests||[]).some(r=>r.username===username&&r.status==='pending'))throw Error('Tên đăng nhập đã được dùng hoặc đang chờ duyệt.');
+    data.registrationRequests||=[];data.registrationRequests.push({id:crypto.randomUUID(),...item,username,status:'pending',createdAt:new Date().toISOString()});save();return true;
+  }
+  if(name==='login'){const user=data.users.find(x=>x.username===args[0]&&x.password===args[1]);if(!user)throw Error('Tên đăng nhập hoặc mật khẩu không đúng.');if(user.role!=='GIA_TRUONG'&&!data.family.configured)throw Error('Gia trưởng cần thiết lập gia đình trước.');return {token:'demo-token',user}}
+  if(name==='logout')return true;
+  if(args[0]!=='demo-token'||!state.user)throw Error('Phiên đăng nhập đã hết hạn.');
+  if(name==='setupFamily'){
+    if(state.user.role!=='GIA_TRUONG'||data.family.configured)throw Error('Gia đình đã được thiết lập.');
+    const familyName=String(args[1].familyName||'').trim(),names=args[1].groupNames;
+    if(!familyName||!Array.isArray(names)||names.length<1||names.length>20||names.some(x=>!String(x).trim())||new Set(names.map(x=>String(x).trim().toLocaleLowerCase('vi'))).size!==names.length)throw Error('Nhập tên gia đình và tên đoàn không trùng nhau.');
+    data.family={name:familyName,configured:true};data.groups=names.map(name=>({id:crypto.randomUUID(),name:String(name).trim()}));save();return true;
+  }
+  if(!data.family.configured&&name!=='getData')throw Error('Gia trưởng cần thiết lập gia đình trước.');
+  const user=state.user,all=!!demoRules[user.role]?.all;
+  const groups=data.groups.filter(g=>all||g.id===user.groupId),ids=new Set(groups.map(g=>g.id));
+  const rights=demoPermissions(user,groups);
+  if(name==='getData'){const members=data.members.filter(m=>ids.has(m.groupId)),memberIds=new Set(members.map(m=>m.id));return {user,family:data.family,permissions:rights,sheetUrl:'',groups,members,attendance:data.attendance.filter(a=>a.date===args[1]&&memberIds.has(a.memberId)),transactions:rights.viewFunds?data.transactions:[],registrationRequests:rights.manageUsers?(data.registrationRequests||[]).filter(r=>r.status==='pending').map(({password,...r})=>r):[]}}
+  if(name==='reviewRegistration'){if(!rights.manageUsers)throw Error('Bạn không có quyền duyệt đăng ký.');const request=(data.registrationRequests||[]).find(r=>r.id===args[1]&&r.status==='pending');if(!request)throw Error('Đơn đăng ký không còn chờ duyệt.');if(args[2]==='approve'){if(!data.groups.some(g=>g.id===args[3]))throw Error('Đoàn không hợp lệ.');data.users.push({username:request.username,name:request.name,role:'THANH_VIEN',groupId:args[3],password:request.password});data.members.push({id:crypto.randomUUID(),name:request.name,groupId:args[3],username:request.username,phone:request.phone||''})}request.status=args[2]==='approve'?'approved':'rejected';save();return true}
+  if(name==='saveAttendance'){const [,date,memberId,present,note]=args,member=data.members.find(m=>m.id===memberId);if(!member||!rights.attendanceGroupIds.includes(member.groupId))throw Error('Bạn không có quyền điểm danh đoàn này.');const old=data.attendance.find(a=>a.date===date&&a.memberId===memberId);if(old){old.present=present;old.note=note}else data.attendance.push({date,memberId,present,note});save();return true}
+  if(name==='saveGroup'){if(!rights.manageGroups)throw Error('Bạn không có quyền thực hiện thao tác này.');const item={id:crypto.randomUUID(),name:args[1].name};data.groups.push(item);save();return item}
+  if(name==='saveMember'){if(!rights.memberGroupIds.includes(args[1].groupId))throw Error('Bạn không có quyền sửa hồ sơ đoàn này.');const item={id:crypto.randomUUID(),...args[1]};data.members.push(item);save();return item}
+  if(name==='updateMember'){const old=data.members.find(m=>m.id===args[1].id);if(!old||!rights.memberGroupIds.includes(old.groupId)||!rights.memberGroupIds.includes(args[1].groupId))throw Error('Bạn không có quyền sửa hồ sơ đoàn này.');if(old.groupId!==args[1].groupId&&!['GIA_TRUONG','LIEN_DOAN_TRUONG','THU_KY'].includes(user.role))throw Error('Bạn không có quyền chuyển đoàn.');Object.assign(old,args[1]);save();return true}
+  if(name==='saveTransaction'){if(!rights.editFunds)throw Error('Bạn không có quyền thực hiện thao tác này.');const item={id:crypto.randomUUID(),...args[1],amount:Number(args[1].amount)};data.transactions.push(item);save();return item}
+  if(name==='saveUser'){if(!rights.manageUsers)throw Error('Bạn không có quyền thực hiện thao tác này.');data.users.push({...args[1],password:args[1].password});save();return true}
+  if(name==='changePassword'){const account=data.users.find(x=>x.username===user.username);if(account.password!==args[1])throw Error('Mật khẩu hiện tại không đúng.');account.password=args[2];save();return true}
+  throw Error('Thao tác không được hỗ trợ');
+}
+function toast(message){const el=document.createElement('div');el.className='toast';el.textContent=message;document.body.appendChild(el);setTimeout(()=>el.remove(),3000)}
+function error(e){toast(e.message||String(e))}
+async function load(){try{state.data=await call('getData',state.token,state.date);state.user=state.data.user;render()}catch(e){if(/Phiên|tài khoản|đăng nhập/i.test(e.message)){state.token='';sessionStorage.removeItem('dk_token');state.user=null;state.data=null;render()}error(e)}}
+function nav(){const items=[['attendance','Điểm danh'],['members','Thành viên'],['fund','Quỹ'],['settings',permissions().manageUsers?'Thiết lập':state.user.role==='THU_KY'?'Sĩ số':'Tài khoản']].filter(([k])=>k!=='fund'||permissions().viewFunds);return items.map(([k,label])=>`<button data-tab="${k}" class="${state.tab===k?'active':''}">${icons[k]}<span>${label}</span></button>`).join('')}
+function sheetLink(){if(state.user.role!=='GIA_TRUONG')return '';const url=state.data?.sheetUrl;return url?`<a class="btn secondary sheet-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Mở Google Sheet ↗</a>`:'<button class="btn secondary sheet-link" type="button" disabled title="Bản xem thử chưa kết nối Google Sheet">Chưa kết nối Sheet</button>'}
+function loginPage(){
+  const form=state.signup?`<h2>Đăng ký đoàn sinh</h2><p>Gửi đơn để Gia trưởng duyệt trước khi đăng nhập.</p><form id="signup-form"><label>Họ và tên<input class="field" name="name" autocomplete="name" required></label><label>Đoàn muốn tham gia<select class="select" name="groupId" required>${state.registrationGroups.map(g=>`<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label><label>Số điện thoại<input class="field" name="phone" type="tel" autocomplete="tel"></label><label>Tên đăng nhập<input class="field" name="username" autocomplete="username" pattern="(?:[a-zA-Z0-9._]|-){3,80}" title="3–80 ký tự: chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang" required></label><label>Mật khẩu (ít nhất 10 ký tự)<input class="field" name="password" type="password" autocomplete="new-password" minlength="10" required></label><label>Nhập lại mật khẩu<input class="field" name="confirmPassword" type="password" autocomplete="new-password" required></label><div class="error" id="signup-error"></div><button class="btn" type="submit">Gửi đăng ký</button></form><button class="auth-switch" id="show-login" type="button">Đã có tài khoản? Đăng nhập</button>`:`<h2>Đăng nhập</h2><p>Nhập tài khoản được Gia trưởng cấp để tiếp tục.</p>${state.notice?`<div class="notice">${esc(state.notice)}</div>`:''}${!window.google?.script?.run?'<div class="notice">Bản dùng thử: admin / demo123456. Dữ liệu chỉ lưu trên trình duyệt này, không đồng bộ giữa người dùng và không ghi vào Google Sheet.</div>':''}<form id="login-form"><label>Tên đăng nhập<input class="field" name="username" autocomplete="username" required></label><label>Mật khẩu<input class="field" name="password" type="password" autocomplete="current-password" required></label><div class="error" id="login-error"></div><button class="btn" type="submit">Đăng nhập</button></form><button class="auth-switch" id="show-signup" type="button">Chưa có tài khoản? Đăng ký đoàn sinh</button>`;
+  return `<div class="login-page"><section class="login-art"><div class="brand"><span class="brand-mark" aria-hidden="true">${brandIcon}</span>Gia đình Phật tử</div><div><h1>Điểm danh sinh hoạt.<br>Quỹ rõ ràng.</h1><p>Quản lý danh sách theo đoàn, điểm danh buổi sinh hoạt và theo dõi quỹ gia đình.</p></div><div class="login-circle"></div></section><div class="login-form-wrap"><div class="login-card">${form}</div></div></div>`;
+}
+function bindLogin(){
+  $('#login-form')?.addEventListener('submit',login);
+  $('#show-login')?.addEventListener('click',()=>{state.signup=false;render()});
+  $('#show-signup')?.addEventListener('click',async()=>{try{state.registrationGroups=await call('listRegistrationGroups');state.signup=true;state.notice='';render()}catch(e){error(e)}});
+  $('#signup-form')?.addEventListener('submit',async ev=>{ev.preventDefault();const form=ev.currentTarget,data=Object.fromEntries(new FormData(form)),button=form.querySelector('[type=submit]');if(data.password!==data.confirmPassword){$('#signup-error').textContent='Mật khẩu nhập lại không khớp.';return}button.disabled=true;try{delete data.confirmPassword;await call('register',data);state.signup=false;state.notice='Đã gửi đăng ký. Vui lòng đợi Gia trưởng duyệt rồi đăng nhập.';render()}catch(e){$('#signup-error').textContent=e.message;button.disabled=false}});
+}
+function setupGroupInputs(count,values=[]){return Array.from({length:count},(_,i)=>`<label>Đoàn ${i+1}<input class="field" name="groupName" value="${esc(values[i]??'')}" placeholder="Nhập tên đoàn ${i+1}" maxlength="100" required></label>`).join('')}
+function setupPage(){return `<div class="login-page setup-page"><section class="login-art"><div class="brand"><span class="brand-mark" aria-hidden="true">${brandIcon}</span><span class="brand-name" id="setup-brand-name">Gia đình Phật tử</span></div><div><h1>Thiết lập gia đình.<br>Bắt đầu sinh hoạt.</h1><p>Gia trưởng đặt tên gia đình và các đoàn trước khi cấp tài khoản cho Ban Huynh trưởng.</p></div><div class="login-circle"></div></section><div class="login-form-wrap"><div class="login-card setup-card"><h2>Thiết lập ban đầu</h2><p>Chỉ Gia trưởng thực hiện bước này một lần.</p><form id="setup-form"><label>Tên Gia đình Phật tử (hiển thị trên web)<input class="field" name="familyName" placeholder="Ví dụ: Đức Vân" maxlength="120" required></label><label>Số đoàn<input class="field" id="group-count" type="number" min="1" max="20" placeholder="Nhập số đoàn" required></label><div class="setup-groups" id="setup-groups"><p class="setup-empty">Nhập số đoàn để đặt tên từng đoàn.</p></div><div class="error" id="setup-error"></div><button class="btn" type="submit">Lưu và bắt đầu</button></form><button class="auth-switch" id="setup-logout" type="button">Đăng xuất</button></div></div></div>`}
+function bindSetup(){
+  const remembered=[];
+  $('#setup-form').elements.familyName.addEventListener('input',e=>{$('#setup-brand-name').textContent=e.target.value.trim()||'Gia đình Phật tử'});
+  $('#setup-groups').addEventListener('input',e=>{if(e.target.name==='groupName'){const inputs=[...document.querySelectorAll('[name=groupName]')];remembered[inputs.indexOf(e.target)]=e.target.value}});
+  $('#group-count').addEventListener('input',e=>{const count=Number(e.target.value);if(!e.target.value||!Number.isInteger(count)||count<1||count>20){$('#setup-groups').innerHTML='<p class="setup-empty">Nhập số đoàn từ 1 đến 20 để đặt tên từng đoàn.</p>';return}$('#setup-groups').innerHTML=setupGroupInputs(count,remembered)});
+  $('#setup-form').addEventListener('submit',async ev=>{ev.preventDefault();const form=ev.currentTarget,button=form.querySelector('[type=submit]');const data={familyName:form.elements.familyName.value,groupNames:[...form.querySelectorAll('[name=groupName]')].map(x=>x.value)};button.disabled=true;try{await call('setupFamily',state.token,data);await load();toast('Đã thiết lập gia đình và các đoàn')}catch(e){$('#setup-error').textContent=e.message;button.disabled=false}});
+  $('#setup-logout').addEventListener('click',async()=>{try{await call('logout',state.token)}catch(_){}state.token='';state.user=null;state.data=null;sessionStorage.removeItem('dk_token');sessionStorage.removeItem('dk_demo_user');render()});
+}
+function render(){const root=$('#app');if(!state.user){root.innerHTML=loginPage();bindLogin();return}if(state.user.role==='GIA_TRUONG'&&!state.data?.family?.configured){root.innerHTML=setupPage();bindSetup();return}const title={attendance:'Điểm danh',members:'Thành viên',fund:'Quỹ gia đình',settings:permissions().manageUsers?'Thiết lập':state.user.role==='THU_KY'?'Sĩ số các đoàn':'Tài khoản'}[state.tab];root.innerHTML=`<div class="app"><aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">${brandIcon}</span><span class="brand-name">${esc(state.data.family?.name||'GDPT')}</span></div><nav class="nav">${nav()}</nav><div class="side-footer"><span class="avatar">${esc(state.user.name[0]||'A')}</span><span><b>${esc(state.user.name)}</b><small>${roleName[state.user.role]||state.user.role}</small></span><button class="logout" id="logout" title="Đăng xuất">↪</button></div></aside><main class="main"><header class="top"><div><h1>${title}</h1><p class="subtitle">${esc(state.data.family?.name||'')} · ${state.tab==='attendance'?'Theo dõi thành viên tham dự buổi sinh hoạt':state.tab==='fund'?'Theo dõi các khoản thu chi của gia đình':state.tab==='settings'&&state.user.role==='THU_KY'?'Xem sĩ số và điểm danh từng đoàn':state.tab==='settings'&&!permissions().manageUsers?'Thông tin tài khoản':'Quản lý dữ liệu theo từng đoàn'}</p></div><div class="top-controls">${sheetLink()}${state.tab==='attendance'||state.tab==='members'?`<select class="select" id="group-filter"><option value="all">Tất cả đoàn</option>${state.data.groups.map(g=>`<option value="${esc(g.id)}" ${state.group===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}</select>`:''}${state.tab==='attendance'?`<input class="field" id="date-filter" type="date" value="${state.date}">`:''}</div></header>${content()}</main><nav class="mobile-menu">${nav()}</nav></div>${state.modal?modal():''}`;bind();const mb=document.querySelector(".mobile-menu");mb.insertAdjacentHTML("beforeend","<button id=mobile-logout>↪<span>Thoát</span></button>");document.getElementById("mobile-logout").onclick=()=>document.getElementById("logout").click()}
+function filtered(){return state.data.members.filter(m=>(state.group==='all'||m.groupId===state.group)&&m.name.toLowerCase().includes(state.search.toLowerCase()))}
+function summary(){const members=state.data.members.filter(m=>state.group==='all'||m.groupId===state.group),set=new Map(state.data.attendance.map(a=>[a.memberId,a])),present=members.filter(m=>set.get(m.id)?.present).length,marked=members.filter(m=>set.has(m.id)).length,balance=state.data.transactions.reduce((n,t)=>n+(t.type==='thu'?1:-1)*t.amount,0);return {members,present,marked,absent:marked-present,balance}}
+function stats(){const s=summary(),finance=permissions().viewFunds;return `<div class="stats"><div class="stat"><div class="label">Tổng thành viên</div><div class="value">${s.members.length}</div><div class="hint">Trong đoàn đang chọn</div></div><div class="stat green"><div class="label">Có mặt</div><div class="value">${s.present}</div><div class="hint">Đã xác nhận hôm nay</div></div><div class="stat peach"><div class="label">Vắng mặt</div><div class="value">${s.absent}</div><div class="hint">Chưa điểm danh: ${s.members.length-s.marked}</div></div><div class="stat"><div class="label">${finance?'Số dư quỹ':'Đã điểm danh'}</div><div class="value">${finance?money(s.balance):s.marked+'/'+s.members.length}</div><div class="hint">${finance?'Tổng thu trừ tổng chi':'Đã có trạng thái tham dự'}</div></div></div>`}
+function attendance(){const ms=filtered(),amap=new Map(state.data.attendance.map(a=>[a.memberId,a]));return `${stats()}<div class="content-grid ${permissions().viewFunds?"":"single"}"><section class="panel"><div class="panel-head"><div><h2>Danh sách điểm danh</h2><p>${ms.length} thành viên · ${state.date}</p></div></div><div class="toolbar"><div class="search"><input class="field" id="search" placeholder="Tìm thành viên..." value="${esc(state.search)}"></div><span class="filter-label">${permissions().attendanceGroupIds.length?"Tick = có mặt":"Chế độ chỉ xem"}</span></div><div class="table-wrap attendance-table"><table><thead><tr><th>Thành viên</th><th>Đoàn</th><th>Có mặt</th><th>Trạng thái</th><th>Ghi chú</th></tr></thead><tbody>${ms.length?ms.map(m=>{const a=amap.get(m.id),g=state.data.groups.find(x=>x.id===m.groupId);return `<tr><td class="person">${esc(m.name)}</td><td class="muted">${esc(g?.name||'')}</td><td><input class="check" type="checkbox" data-attend="${esc(m.id)}" ${a?.present?'checked':''} ${canAttend(m.groupId)?'':'disabled'}></td><td><span class="pill ${a?a.present?'ok':'no':''}">${a?a.present?'Có mặt':'Vắng mặt':'Chưa ghi'}</span></td><td><input class="note-input" data-note="${esc(m.id)}" value="${esc(a?.note||'')}" placeholder="Thêm ghi chú" ${canAttend(m.groupId)?'':'disabled'}></td></tr>`}).join(''):'<tr><td colspan="5" class="empty">Chưa có thành viên trong đoàn này.</td></tr>'}</tbody></table></div></section><aside class="panel side-panel"><div class="panel-head"><h2>Giao dịch gần đây</h2></div>${fundSide()}</aside></div>`}
+function fundSide(){if(!permissions().viewFunds)return '<div class="empty">Bạn không có quyền xem quỹ.</div>';const t=[...state.data.transactions].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);return `<div class="balance"><small>Số dư hiện tại</small><strong>${money(summary().balance)}</strong></div>${t.length?t.map(x=>`<div class="txn"><div><strong>${esc(x.description)}</strong><small>${esc(x.date)}</small></div><span class="amount ${x.type==='thu'?'in':'out'}">${x.type==='thu'?'+':'−'}${money(x.amount)}</span></div>`).join(''):'<div class="empty">Chưa có giao dịch.</div>'}`}
+function members(){const ms=filtered(),editable=permissions().memberGroupIds.length>0;return `<div class="panel"><div class="panel-head"><div><h2>Danh sách thành viên</h2><p>${ms.length} thành viên</p></div>${editable?'<button class="btn" data-modal="member">+ Thêm thành viên</button>':''}</div><div class="toolbar"><div class="search"><input class="field" id="search" placeholder="Tìm thành viên..." value="${esc(state.search)}"></div></div><div class="table-wrap attendance-table"><table><thead><tr><th>Họ và tên</th><th>Đoàn</th><th>Tài khoản</th><th>Điện thoại</th>${editable?'<th>Thao tác</th>':''}</tr></thead><tbody>${ms.length?ms.map(m=>`<tr><td class="person">${esc(m.name)}</td><td>${esc(state.data.groups.find(g=>g.id===m.groupId)?.name||'')}</td><td class="muted">${esc(m.username||'—')}</td><td class="muted">${esc(m.phone||'—')}</td>${editable?`<td>${canEditMember(m.groupId)?`<button class="small-action" data-edit-member="${esc(m.id)}">Sửa hồ sơ</button>`:''}</td>`:''}</tr>`).join(''):`<tr><td colspan="${editable?5:4}" class="empty">Chưa có thành viên.</td></tr>`}</tbody></table></div></div>`}
+function fund(){if(!permissions().viewFunds)return '<div class="notice">Bạn không có quyền xem quỹ.</div>';const t=[...state.data.transactions].sort((a,b)=>b.date.localeCompare(a.date)),income=t.filter(x=>x.type==='thu').reduce((s,x)=>s+x.amount,0),expense=t.filter(x=>x.type==='chi').reduce((s,x)=>s+x.amount,0);return `<div class="stats fund-stats"><div class="stat green"><div class="label">Tổng thu</div><div class="value">${money(income)}</div></div><div class="stat peach"><div class="label">Tổng chi</div><div class="value">${money(expense)}</div></div><div class="stat"><div class="label">Số dư</div><div class="value">${money(income-expense)}</div></div></div><div class="panel"><div class="panel-head"><div><h2>Sổ thu chi</h2><p>${t.length} giao dịch</p></div>${permissions().editFunds?'<button class="btn" data-modal="transaction">+ Thêm giao dịch</button>':''}</div><div class="table-wrap fund-table"><table><thead><tr><th>Ngày</th><th>Nội dung</th><th>Đoàn</th><th>Loại</th><th>Số tiền</th></tr></thead><tbody>${t.length?t.map(x=>`<tr><td>${esc(x.date)}</td><td class="person">${esc(x.description)}</td><td class="muted">${esc(state.data.groups.find(g=>g.id===x.groupId)?.name||'Chung')}</td><td><span class="pill ${x.type==='thu'?'ok':'no'}">${x.type==='thu'?'Thu':'Chi'}</span></td><td class="amount ${x.type==='thu'?'in':'out'}">${x.type==='thu'?'+':'−'}${money(x.amount)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Chưa có giao dịch.</td></tr>'}</tbody></table></div></div>`}
+function registrationPanel(){const requests=state.data.registrationRequests||[];return `<section class="panel registration-panel"><div class="panel-head"><div><h2>Đơn đăng ký đoàn sinh</h2><p>${requests.length} đơn chờ duyệt · Duyệt xong tài khoản mới được đăng nhập</p></div></div>${requests.length?`<div class="registration-list">${requests.map(r=>`<div class="registration-row"><div><strong>${esc(r.name)}</strong><small>${esc(r.username)}${r.phone?' · '+esc(r.phone):''}</small></div><div class="registration-actions"><label>Đoàn<select class="select" data-request-group="${esc(r.id)}">${state.data.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===r.groupId?'selected':''}>${esc(g.name)}</option>`).join('')}</select></label><button class="btn" data-review="approve" data-id="${esc(r.id)}">Duyệt</button><button class="btn secondary" data-review="reject" data-id="${esc(r.id)}">Từ chối</button></div></div>`).join('')}</div>`:'<div class="empty">Chưa có đơn đăng ký.</div>'}</section>`}
+function settings(){
+  if(!permissions().manageUsers)return (state.user.role==='THU_KY'?groupOverview():'')+`<div class="panel"><div class="panel-head"><div><h2>Tài khoản của tôi</h2><p>${esc(state.user.name)} · ${roleName[state.user.role]}</p></div></div><div class="form account-form"><button class="btn" data-modal="password">Đổi mật khẩu</button></div></div>`;
+  return `${registrationPanel()}<div class="section-grid"><div class="panel"><div class="panel-head"><div><h2>Các đoàn</h2><p>${state.data.groups.length} đoàn</p></div>${permissions().manageGroups?'<button class="btn" data-modal="group">+ Thêm đoàn</button>':''}</div>${state.data.groups.length?state.data.groups.map(g=>`<div class="txn"><strong>${esc(g.name)}</strong><span class="muted">${state.data.members.filter(m=>m.groupId===g.id).length} thành viên</span></div>`).join(''):'<div class="empty">Chưa có đoàn.</div>'}</div><div class="panel"><div class="panel-head"><div><h2>Ban Huynh trưởng</h2><p>Cấp tài khoản theo nhiệm vụ</p></div><button class="btn" data-modal="user">+ Thêm tài khoản</button></div><div class="form"><p class="muted" style="font-size:12px;line-height:1.7">Gia trưởng quản lý tài khoản và việc thu nhận thành viên. Liên đoàn trưởng điều hành điểm danh toàn gia đình. Liên đoàn phó sửa các đoàn được phân công. Thư ký quản lý hồ sơ. Thủ quỹ ghi sổ thu chi. Đoàn trưởng và Đoàn phó phụ trách đoàn mình.</p><button class="btn secondary" type="button" data-modal="password">Đổi mật khẩu của tôi</button></div></div></div>`;
+}
+function groupOverview(){const marked=new Map(state.data.attendance.map(a=>[a.memberId,a]));return `<div class="panel" style="margin-bottom:18px"><div class="panel-head"><div><h2>Sĩ số các đoàn</h2><p>Ngày ${esc(state.date)}</p></div></div><div class="table-wrap"><table><thead><tr><th>Đoàn</th><th>Tổng</th><th>Có mặt</th><th>Vắng</th><th>Chưa điểm danh</th></tr></thead><tbody>${state.data.groups.map(g=>{const ms=state.data.members.filter(m=>m.groupId===g.id),present=ms.filter(m=>marked.get(m.id)?.present).length,absent=ms.filter(m=>marked.has(m.id)&&!marked.get(m.id).present).length,unmarked=ms.filter(m=>!marked.has(m.id)).length;return `<tr><td class="person">${esc(g.name)}</td><td>${ms.length}</td><td>${present}</td><td>${absent}</td><td>${unmarked}</td></tr>`}).join('')}</tbody></table></div></div>`}
+function content(){return state.tab==='attendance'?attendance():state.tab==='members'?members():state.tab==='fund'?fund():settings()}
+function groupOptions(editOnly=false,selected=''){return state.data.groups.filter(g=>!editOnly||canEditMember(g.id)).map(g=>`<option value="${esc(g.id)}" ${selected===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}
+function modal(){
+  let body='',title='';
+  if(state.modal==='member'){
+    title='Thêm thành viên';body=`<label>Họ và tên<input class="field" name="name" required></label><label>Đoàn<select class="select" name="groupId" required>${groupOptions(true)}</select></label><label>Điện thoại<input class="field" name="phone" inputmode="tel"></label>`;
+  }
+  if(state.modal.startsWith('editMember:')){
+    const member=state.data.members.find(m=>m.id===state.modal.split(':')[1]),movable=['GIA_TRUONG','LIEN_DOAN_TRUONG','THU_KY'].includes(state.user.role);
+    if(!member)return '';
+    title='Sửa hồ sơ thành viên';body=`<input type="hidden" name="id" value="${esc(member.id)}"><label>Họ và tên<input class="field" name="name" value="${esc(member.name)}" required></label><label>Đoàn<select class="select" name="groupId" required>${movable?groupOptions(true,member.groupId):`<option value="${esc(member.groupId)}">${esc(state.data.groups.find(g=>g.id===member.groupId)?.name||'')}</option>`}</select></label><label>Điện thoại<input class="field" name="phone" value="${esc(member.phone||'')}" inputmode="tel"></label>`;
+  }
+  if(state.modal==='group'){title='Thêm đoàn';body='<label>Tên đoàn<input class="field" name="name" required></label>'}
+  if(state.modal==='transaction'){title='Thêm giao dịch';body=`<label>Ngày<input class="field" type="date" name="date" value="${today()}" required></label><label>Loại<select class="select" name="type"><option value="thu">Thu</option><option value="chi">Chi</option></select></label><label>Số tiền (VND)<input class="field" type="number" min="1" step="1" name="amount" required></label><label>Nội dung<input class="field" name="description" required></label><label>Đoàn<select class="select" name="groupId"><option value="">Quỹ chung</option>${groupOptions()}</select></label>`}
+  if(state.modal==='user'){
+    title='Thêm tài khoản';
+    const options=['GIA_TRUONG','LIEN_DOAN_TRUONG','LIEN_DOAN_PHO','THU_KY','THU_QUY','TRUONG_DOAN','DOAN_PHO','THANH_VIEN'].map(role=>`<option value="${role}" ${role==='TRUONG_DOAN'?'selected':''}>${roleName[role]}</option>`).join('');
+    body=`<label>Họ và tên<input class="field" name="name" required></label><label>Tên đăng nhập<input class="field" name="username" required></label><label>Mật khẩu (ít nhất 10 ký tự)<input class="field" type="password" name="password" minlength="10" required></label><label>Vai trò<select class="select" name="role" id="role">${options}</select></label><label id="user-group">Đoàn<select class="select" name="groupId">${groupOptions()}</select></label><div id="delegate-groups" style="display:none"><div class="delegate-title">Đoàn được phân công cho Liên đoàn phó</div><div class="delegate-list">${state.data.groups.map(g=>`<label><input type="checkbox" name="scopeGroupIds" value="${esc(g.id)}"> ${esc(g.name)}</label>`).join('')}</div></div>`;
+  }
+  if(state.modal==='password'){title='Đổi mật khẩu';body='<label>Mật khẩu hiện tại<input class="field" type="password" name="currentPassword" required></label><label>Mật khẩu mới (ít nhất 10 ký tự)<input class="field" type="password" name="newPassword" minlength="10" required></label>'}
+  return `<div class="modal-back" id="modal-back"><div class="modal"><div class="modal-head"><h2>${title}</h2><button class="icon-btn" id="close-modal" aria-label="Đóng">×</button></div><form class="form" id="modal-form">${body}<div class="form-actions"><button type="button" class="btn secondary" id="cancel-modal">Hủy</button><button class="btn" type="submit">Lưu</button></div></form></div></div>`;
+}
+async function login(ev){ev.preventDefault();const form=ev.currentTarget,username=form.username.value.trim().toLowerCase(),password=form.password.value;const btn=form.querySelector('button');btn.disabled=true;try{const r=await call('login',username,password);state.token=r.token;state.user=r.user;state.tab='attendance';state.group='all';sessionStorage.setItem('dk_token',r.token);if(!window.google?.script?.run)sessionStorage.setItem('dk_demo_user',r.user.username);await load()}catch(e){$('#login-error').textContent=e.message}finally{btn.disabled=false}}
+async function saveAttendance(memberId,present,note){try{await call('saveAttendance',state.token,state.date,memberId,present,note);await load();toast('Đã lưu điểm danh')}catch(e){error(e);await load()}}
+function bind(){
+  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.tab;state.search='';render()});
+  $('#logout').onclick=async()=>{try{await call('logout',state.token)}catch(_){}state.token='';state.user=null;state.data=null;sessionStorage.removeItem('dk_token');sessionStorage.removeItem('dk_demo_user');render()};
+  $('#group-filter')?.addEventListener('change',e=>{state.group=e.target.value;render()});
+  $('#date-filter')?.addEventListener('change',e=>{state.date=e.target.value;load()});
+  $('#search')?.addEventListener('input',e=>{state.search=e.target.value;const pos=e.target.selectionStart;render();$('#search').focus();$('#search').setSelectionRange(pos,pos)});
+  document.querySelectorAll('[data-attend]').forEach(x=>x.onchange=()=>{const note=document.querySelector(`[data-note="${x.dataset.attend}"]`)?.value||'';saveAttendance(x.dataset.attend,x.checked,note)});
+  document.querySelectorAll('[data-note]').forEach(x=>x.onchange=()=>{const checked=document.querySelector(`[data-attend="${x.dataset.note}"]`)?.checked||false;saveAttendance(x.dataset.note,checked,x.value)});
+  document.querySelectorAll('[data-modal]').forEach(x=>x.onclick=()=>{state.modal=x.dataset.modal;render()});
+  document.querySelectorAll('[data-edit-member]').forEach(x=>x.onclick=()=>{state.modal='editMember:'+x.dataset.editMember;render()});
+  document.querySelectorAll('[data-review]').forEach(button=>button.onclick=async()=>{
+    const id=button.dataset.id,decision=button.dataset.review;
+    const groupId=document.querySelector(`[data-request-group="${id}"]`)?.value||'';
+    button.disabled=true;
+    try{await call('reviewRegistration',state.token,id,decision,groupId);await load();toast(decision==='approve'?'Đã duyệt đăng ký':'Đã từ chối đăng ký')}
+    catch(e){error(e);button.disabled=false}
+  });
+  if(state.modal){
+    $('#close-modal').onclick=$('#cancel-modal').onclick=()=>{state.modal='';render()};
+    $('#modal-back').onclick=e=>{if(e.target.id==='modal-back'){state.modal='';render()}};
+    $('#modal-form').onsubmit=submitModal;
+    const role=$('#role'),updateRole=()=>{if(!role)return;const own=['TRUONG_DOAN','DOAN_PHO','THANH_VIEN'].includes(role.value);$('#user-group').style.display=own?'grid':'none';$('#delegate-groups').style.display=role.value==='LIEN_DOAN_PHO'?'block':'none'};
+    role?.addEventListener('change',updateRole);updateRole();
+  }
+}
+async function submitModal(ev){
+  ev.preventDefault();const form=ev.currentTarget,fields=new FormData(form),data=Object.fromEntries(fields.entries()),btn=form.querySelector('[type=submit]');
+  if(state.modal==='user')data.scopeGroupIds=fields.getAll('scopeGroupIds').join(',');
+  const name=state.modal.startsWith('editMember:')?'updateMember':{member:'saveMember',group:'saveGroup',transaction:'saveTransaction',user:'saveUser'}[state.modal];
+  btn.disabled=true;
+  try{
+    if(state.modal==='password'){await call('changePassword',state.token,data.currentPassword,data.newPassword);state.token='';state.user=null;state.data=null;sessionStorage.removeItem('dk_token');sessionStorage.removeItem('dk_demo_user');state.modal='';render();toast('Đã đổi mật khẩu. Vui lòng đăng nhập lại.');return}
+    await call(name,state.token,data);state.modal='';await load();toast('Đã lưu thành công');
+  }catch(e){error(e);btn.disabled=false}
+}
+if(state.token&&!window.google?.script?.run){state.user=demoData().users.find(x=>x.username===sessionStorage.getItem("dk_demo_user"));if(!state.user){state.token="";sessionStorage.removeItem("dk_token")}}if(state.token)load();else render();
+})();
+</script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
